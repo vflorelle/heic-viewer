@@ -2,6 +2,8 @@
 //! nouvelle instance. L'Explorateur se sert pour cela des propriétés « AppUserModel » de la
 //! fenêtre (identifiant et commande de relance), qu'on renseigne explicitement.
 
+use std::path::Path;
+
 use raw_window_handle::HasWindowHandle;
 use windows::Win32::Foundation::{HWND, PROPERTYKEY};
 use windows::Win32::Storage::EnhancedStorage::{
@@ -12,8 +14,6 @@ use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::SHStrDupW;
 use windows::core::HSTRING;
-
-const APP_ID: &str = "HeicViewer.HeicViewer";
 
 /// La commande de relance n'est prise en compte que si l'identifiant est défini : on pose
 /// l'identifiant en premier.
@@ -33,7 +33,8 @@ impl Relaunch {
         let hwnd = crate::win::hwnd(window)?;
         let exe = std::env::current_exe().ok()?;
         let command = format!("\"{}\"", exe.display());
-        let values = [APP_ID, &command, crate::app::APP_NAME];
+        let id = app_id(&exe);
+        let values = [id.as_str(), &command, crate::app::APP_NAME];
         let store = store(hwnd)?;
         for (key, value) in KEYS.iter().zip(values) {
             // SAFETY: clé et valeur valides pendant l'appel ; la fenêtre copie la valeur.
@@ -50,6 +51,22 @@ impl Relaunch {
             let _ = unsafe { store.SetValue(key, &PROPVARIANT::default()) };
         }
     }
+}
+
+/// Identifiant propre à l'emplacement de l'exécutable. Windows associe à un identifiant un
+/// raccourci (épinglé, ou créé de lui-même pour une application souvent lancée), qu'il préfère à
+/// la commande de relance : avec un identifiant fixe, un exécutable déplacé relancerait l'ancien.
+fn app_id(exe: &Path) -> String {
+    // FNV-1a 64 bits, stable d'une version de Rust à l'autre (contrairement au hachage de la
+    // bibliothèque standard) ; casse ignorée, comme les chemins de Windows.
+    let hash = exe
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+    format!("HeicViewer.{hash:016x}")
 }
 
 /// Les valeurs sont enregistrées sur la fenêtre dès `SetValue` : `Commit` est inutile.

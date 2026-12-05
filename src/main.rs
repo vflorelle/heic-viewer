@@ -13,6 +13,7 @@ mod decode;
 #[cfg(windows)]
 mod explorer;
 mod folder;
+mod icon;
 mod properties;
 mod sharp;
 #[cfg(windows)]
@@ -31,9 +32,17 @@ fn main() {
     let loaded = config::Config::load();
     i18n::set(loaded.0.display.language);
 
+    // Icône de la fenêtre (barre des tâches, Alt+Tab), la même que celle de l'exécutable.
+    const ICON_SIZE: usize = 64;
+    let icon = egui::IconData {
+        rgba: icon::rgba(ICON_SIZE),
+        width: ICON_SIZE as u32,
+        height: ICON_SIZE as u32,
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(app::APP_NAME)
+            .with_icon(icon)
             .with_inner_size([1200.0, 850.0])
             .with_min_inner_size([400.0, 300.0])
             .with_drag_and_drop(true),

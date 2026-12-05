@@ -24,6 +24,11 @@ PNG, GIF, BMP, WebP et TIFF, pour parcourir un dossier mélangé.
   [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) dans le `PATH` ; zig sert
   d'éditeur de liens pour Windows.
 
+Pour Windows, `build.rs` inscrit dans l'exécutable son icône (celle de la fenêtre, une photo
+dessinée par `src/icon.rs` à chaque taille) et sa fiche de version (*Propriétés*, *Détails* :
+nom, version, licence), compilées par `windres` de MinGW s'il est là (avec Docker), sinon par
+zig.
+
 Les tests comprennent le suivi réel d'un dossier temporaire (renommage, modification,
 suppression signalés par le système). Test du décodage d'une vraie photo :
 `HEIC_SAMPLE=/chemin/photo.heic ./build.sh test` (avec Docker, le projet est monté dans `/src` :
@@ -53,21 +58,21 @@ téléchargeables dans les artefacts de l'exécution. Pour publier une version, 
   à la publication, les exécutables sont compilés puis ajoutés à cette version (quelques
   minutes), qui garde le titre, les notes et la case préversion choisis.
 
-Le numéro donné remplace celui de `Cargo.toml` dans les exécutables (fenêtre *À propos*) ; celui
-du dépôt ne sert qu'aux compilations locales. La version GitHub contient
-`heic-viewer-windows-x86_64.exe`, `heic-viewer-linux-x86_64` (à rendre exécutable :
-`chmod +x`) et leurs sommes de contrôle (`SHA256SUMS`) ; créée par la CI, elle a des notes
-tirées des commits. L'exécutable Linux ne demande que la glibc 2.17 (2012) : il démarre sur
-toutes les distributions actuelles, et même bien plus anciennes.
+Le numéro donné remplace celui de `Cargo.toml` dans les exécutables (fenêtre *À propos*, et
+propriétés du fichier sous Windows) ; celui du dépôt ne sert qu'aux compilations locales. La
+version GitHub contient `heic-viewer-windows-x86_64.exe`, `heic-viewer-linux-x86_64` (à rendre
+exécutable : `chmod +x`) et leurs sommes de contrôle (`SHA256SUMS`) ; créée par la CI, elle a
+des notes tirées des commits. L'exécutable Linux ne demande que la glibc 2.17 (2012) : il
+démarre sur toutes les distributions actuelles, et même bien plus anciennes.
 
 ## Licence
 
 [AGPL 3.0](LICENSE), imposée par le crate `heic` (sous AGPL 3.0 ou licence commerciale) : le
 code source doit rester accessible à qui reçoit l'exécutable, ce que fait la publication sur
 GitHub. Les autres dépendances ont des licences compatibles (MIT, Apache 2.0, BSD…), vérifiées
-par `cargo deny`. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji…) gardent leurs
-licences libres (OFL, Ubuntu Font Licence…). Le HEVC peut être couvert par des brevets (à
-garder en tête en cas de diffusion).
+par `cargo deny`. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji, et quelques icônes)
+gardent leurs licences libres (MIT, Bitstream Vera, OFL, Ubuntu Font Licence). Le HEVC peut
+être couvert par des brevets (à garder en tête en cas de diffusion).
 
 ## Utilisation
 
@@ -77,7 +82,9 @@ garder en tête en cas de diffusion).
 - **Glisser-déposer** un fichier (ou un dossier) dans la fenêtre : l'image s'affiche, la fenêtre
   prend le focus et le contexte précédent/suivant devient le dossier de cette image.
 - **Nouvelle instance** (Windows) : clic molette sur le bouton de la visionneuse dans la barre
-  des tâches, comme pour les autres applications.
+  des tâches, comme pour les autres applications. Chaque emplacement de l'exécutable est une
+  application à part pour Windows : après un déplacement, un épinglage de l'ancien emplacement
+  relance l'ancien exécutable (il suffit d'épingler de nouveau).
 - **Dossier suivi en temps réel**, même quand la visionneuse n'a pas le focus : une image
   supprimée (ou déplacée) quitte la liste, une image ajoutée ou restaurée depuis la Corbeille y
   entre, une image renommée garde sa place dans l'ordre sous son nouveau nom, une image modifiée
