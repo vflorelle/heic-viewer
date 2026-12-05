@@ -36,9 +36,9 @@ suppression signalés par le système). Test du décodage d'une vraie photo :
 
 `cargo deny check` (avec [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), réglé par
 `deny.toml`) vérifie les dépendances : licences compatibles avec l'AGPL 3.0, failles connues
-(base RustSec), provenance (crates.io uniquement). Une alerte est écartée, avec sa raison dans
-`deny.toml` : `paste`, plus maintenu mais sans faille connue, ne sert qu'à la compilation du
-décodeur AV1.
+(base RustSec), provenance (crates.io uniquement). Les crates plus maintenues ne sont signalées
+que parmi les dépendances directes, ce qui écarte `paste` : archivé mais sans faille connue, il
+ne sert qu'à la compilation du décodeur AV1.
 
 Inutile de compiler avec `-C target-cpu=x86-64-v3` : les crates `heic` et `moxcms` détectent
 AVX2 à l'exécution et l'utilisent déjà (aucun gain mesuré), alors que l'option rendrait l'exe

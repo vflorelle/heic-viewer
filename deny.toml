@@ -30,11 +30,10 @@ confidence-threshold = 0.8
 [advisories]
 # Failles connues (base RustSec, téléchargée à chaque vérification).
 yanked = "deny"
-ignore = [
-    # paste n'est plus maintenu (dépôt archivé), sans faille connue. Il ne sert qu'à la
-    # compilation (macros) du décodeur AV1, et aucune version de celui-ci ne s'en passe.
-    { id = "RUSTSEC-2024-0436", reason = "macros de compilation du décodeur AV1, sans faille connue" },
-]
+# Crates plus maintenues : signalées seulement parmi les dépendances directes (défaut de
+# cargo-deny depuis la 0.22, fixé ici pour les versions précédentes). Cela écarte paste, archivé
+# et sans faille connue, qui ne sert qu'à la compilation (macros) du décodeur AV1.
+unmaintained = "workspace"
 
 [bans]
 multiple-versions = "allow"
