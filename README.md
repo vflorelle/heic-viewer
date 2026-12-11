@@ -6,7 +6,9 @@ HEVC est fait par le crate [`heic`](https://crates.io/crates/heic), écrit à 10
 Résultat : un seul `.exe` autonome, sans DLL ni installation.
 
 Ouvre aussi les AVIF (décodés par le même crate, sans l'extension *AV1 Video Extension*), JPEG,
-PNG, GIF, BMP, WebP et TIFF, pour parcourir un dossier mélangé.
+PNG, GIF, BMP, WebP et TIFF, pour parcourir un dossier mélangé, ainsi que les photos RAW des
+appareils (Canon CR2/CR3, Nikon NEF, Sony ARW, Fujifilm RAF, Olympus ORF, Panasonic RW2, DNG…,
+via le crate [`rawler`](https://crates.io/crates/rawler), lui aussi en Rust).
 
 ## Compiler
 
@@ -31,8 +33,9 @@ zig.
 
 Les tests comprennent le suivi réel d'un dossier temporaire (renommage, modification,
 suppression signalés par le système). Test du décodage d'une vraie photo :
-`HEIC_SAMPLE=/chemin/photo.heic ./build.sh test` (avec Docker, le projet est monté dans `/src` :
-`HEIC_SAMPLE=/src/photo.heic`).
+`HEIC_SAMPLE=/chemin/photo.heic ./build.sh test`, ou pour une photo RAW (aperçu intégré et
+développement) `RAW_SAMPLE=/chemin/photo.cr3 ./build.sh test` (avec Docker, le projet est monté
+dans `/src` : `HEIC_SAMPLE=/src/photo.heic`).
 
 `cargo deny check` (avec [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), réglé par
 `deny.toml`) vérifie les dépendances : licences compatibles avec l'AGPL 3.0, failles connues
@@ -70,7 +73,8 @@ démarre sur toutes les distributions actuelles, et même bien plus anciennes.
 [AGPL 3.0](LICENSE), imposée par le crate `heic` (sous AGPL 3.0 ou licence commerciale) : le
 code source doit rester accessible à qui reçoit l'exécutable, ce que fait la publication sur
 GitHub. Les autres dépendances ont des licences compatibles (MIT, Apache 2.0, BSD…), vérifiées
-par `cargo deny`. Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji, et quelques icônes)
+par `cargo deny`, dont `rawler` sous LGPL 2.1 (qui permet de passer à la GPL 3, compatible avec
+l'AGPL 3.0). Les polices d'egui intégrées (Hack, Ubuntu, Noto Emoji, et quelques icônes)
 gardent leurs licences libres (MIT, Bitstream Vera, OFL, Ubuntu Font Licence). Le HEVC peut
 être couvert par des brevets (à garder en tête en cas de diffusion).
 
@@ -103,6 +107,7 @@ gardent leurs licences libres (MIT, Bitstream Vera, OFL, Ubuntu Font Licence). L
 | Afficher dans le dossier | `W` | |
 | Renommer | `F2` | |
 | Mettre à la Corbeille (Windows) | `Suppr` | |
+| Photos RAW : aperçu intégré / développement | `A` (sans changer le réglage) | |
 | Propriétés de l'image | `Alt+Entrée` | |
 | Pivoter à droite / à gauche | `R` / `L` (`Maj` inverse le sens) | |
 | Plein écran | `F11`, `F`, `Entrée` | clic molette |
@@ -131,11 +136,22 @@ Les chiffres fonctionnent sans `Maj` sur un clavier AZERTY (touche physique).
   AVIF. « Voir sur la carte » ouvre OpenStreetMap à l'endroit de la prise de vue. Un clic sur
   une valeur puis `Ctrl+C` copie cette valeur entière.
 - **Propriétés du fichier** (Windows) : la boîte de dialogue de l'Explorateur.
+- **Photos RAW** : par défaut, l'aperçu JPEG intégré par l'appareil, développé par lui avec ses
+  couleurs et réglages, quasi instantané. Selon les appareils il est en pleine taille (Canon,
+  Nikon…) ou réduit (1616 pixels de large chez Sony, 1920 chez Fujifilm et Panasonic). Le
+  développement des données du capteur donne toujours la pleine résolution, mais prend environ
+  une seconde par photo ; comme les développeurs RAW courants, il règle l'exposition (les 1 % de
+  pixels les plus clairs touchent le blanc) puis applique une courbe de tons douce, pour un
+  rendu proche de l'appareil sans ses réglages propres. Il sert aussi quand l'aperçu manque.
+  `A` passe de l'un à l'autre pour la session (la barre d'état indique le rendu affiché), le
+  réglage par défaut est dans les options. Les propriétés montrent les principales données EXIF
+  de tous les formats, et leur liste complète pour ceux qui sont des TIFF (CR2, NEF, ARW, DNG…).
 - **Options** (bouton ⚙ de la barre d'outils, ou menu contextuel) : langue de l'interface
-  (automatique : celle du système, français ou anglais, et l'anglais pour toute autre langue).
-  Enregistrée dans `%APPDATA%\heic-viewer\config.toml` (Windows) ou
-  `~/.config/heic-viewer/config.toml` ; mode portable : un fichier `heic-viewer.toml` à côté de
-  l'exécutable est utilisé à la place s'il existe. **À propos** (bouton ℹ) : version et licence.
+  (automatique : celle du système, français ou anglais, et l'anglais pour toute autre langue),
+  rendu des photos RAW (aperçu intégré ou développement). Enregistrées dans
+  `%APPDATA%\heic-viewer\config.toml` (Windows) ou `~/.config/heic-viewer/config.toml` ; mode
+  portable : un fichier `heic-viewer.toml` à côté de l'exécutable est utilisé à la place s'il
+  existe. **À propos** (bouton ℹ) : version et licence.
   Ces fenêtres se valident avec `Entrée` et se ferment avec `Échap`.
 
 Les couleurs sont gérées : le profil ICC intégré (Display P3 des iPhone, Adobe RGB…) est

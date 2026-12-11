@@ -56,8 +56,10 @@ pub struct SharpView {
     failed: Option<Key>,
     /// Affichage demandé, et depuis quand il n'a pas changé.
     target: Option<(Key, f64)>,
-    tx: Sender<(Key, Option<Vec<u8>>)>,
-    rx: Receiver<(Key, Option<Vec<u8>>)>,
+    /// Augmenté quand une image est décodée de nouveau : les calculs lancés avant sont ignorés.
+    generation: u64,
+    tx: Sender<(u64, Key, Option<Vec<u8>>)>,
+    rx: Receiver<(u64, Key, Option<Vec<u8>>)>,
 }
 
 impl Default for SharpView {
@@ -68,6 +70,7 @@ impl Default for SharpView {
             pending: None,
             failed: None,
             target: None,
+            generation: 0,
             tx,
             rx,
         }
@@ -75,6 +78,20 @@ impl Default for SharpView {
 }
 
 impl SharpView {
+    /// Image décodée de nouveau (fichier modifié, autre rendu d'une photo RAW), parfois aux mêmes
+    /// dimensions : ses versions nettes ne valent plus.
+    pub fn forget(&mut self, path: &Path) {
+        if self.current.as_ref().is_some_and(|((p, _), _)| p == path) {
+            self.current = None;
+        }
+        if self.failed.as_ref().is_some_and(|(p, _)| p == path) {
+            self.failed = None;
+        }
+        // Le calcul en cours, quel qu'il soit, sera ignoré : il sera relancé au besoin.
+        self.pending = None;
+        self.generation += 1;
+    }
+
     /// Version préparée au décodage : utilisée telle quelle si elle correspond à l'affichage.
     pub fn preload(&mut self, ctx: &egui::Context, path: &Path, prepared: Prepared) {
         self.current = Some((
@@ -92,7 +109,10 @@ impl SharpView {
         image: &DecodeResult,
         size: Option<[u32; 2]>,
     ) -> Option<TextureId> {
-        while let Ok((key, pixels)) = self.rx.try_recv() {
+        while let Ok((generation, key, pixels)) = self.rx.try_recv() {
+            if generation != self.generation {
+                continue;
+            }
             if self.pending.as_ref() == Some(&key) {
                 self.pending = None;
             }
@@ -135,14 +155,14 @@ impl SharpView {
             ctx.request_repaint_after_secs(wait as f32);
         } else if self.pending.is_none() && self.failed.as_ref() != Some(&key) {
             self.pending = Some(key.clone());
-            let (tx, ctx, image) = (self.tx.clone(), ctx.clone(), image.clone());
+            let (tx, ctx, image, generation) = (self.tx.clone(), ctx.clone(), image.clone(), self.generation);
             std::thread::spawn(move || {
                 let pixels = image
                     .as_ref()
                     .as_ref()
                     .ok()
                     .and_then(|img| lanczos_resize(img, size[0], size[1]));
-                let _ = tx.send((key, pixels));
+                let _ = tx.send((generation, key, pixels));
                 ctx.request_repaint();
             });
         }

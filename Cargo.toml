@@ -15,6 +15,9 @@ eframe = { version = "0.36", default-features = false, features = ["glow", "defa
 rfd = "0.17"
 # Copie de l'image dans le presse-papiers
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+# Photos RAW des appareils (aperçu JPEG intégré, ou développement des données du capteur), pur
+# Rust
+rawler = "0.8"
 # Lecture des métadonnées EXIF (JPEG, HEIF, PNG, WebP, TIFF)
 kamadak-exif = "0.6"
 # Dates dans le fuseau horaire local

@@ -8,14 +8,16 @@ use std::path::Path;
 
 use exif::{In, Tag, Value};
 
-use crate::decode::DecodedImage;
+use crate::decode::{DecodedImage, is_raw};
 
 pub struct Properties {
     /// Champs principaux (libellé, valeur).
     pub summary: Vec<(String, String)>,
     /// Coordonnées GPS en degrés décimaux, si présentes.
     pub gps: Option<(f64, f64)>,
-    /// Tous les champs EXIF bruts.
+    /// Métadonnées EXIF trouvées.
+    pub has_exif: bool,
+    /// Tous les champs EXIF bruts (pas pour les photos RAW dont seuls les principaux sont lus).
     pub all_exif: Vec<(String, String)>,
 }
 
@@ -55,57 +57,51 @@ impl Properties {
             );
         }
 
-        let mut gps = None;
         let mut all_exif = Vec::new();
         let exif = File::open(path)
             .ok()
             .and_then(|f| exif::Reader::new().read_from_container(&mut BufReader::new(f)).ok());
+        // Photos RAW que ce lecteur ne connaît pas (CR3, RAF, RW2…) : les principaux champs, lus
+        // par le décodeur RAW.
+        let shot = match &exif {
+            Some(exif) => Some(Shot::from_exif(exif)),
+            None if is_raw(path) => Shot::from_raw(path),
+            None => None,
+        };
+        let has_exif = shot.is_some();
+        let shot = shot.unwrap_or_default();
+        let camera = match (shot.make, shot.model) {
+            (Some(make), Some(model)) if model.starts_with(&make) => Some(model),
+            (Some(make), Some(model)) => Some(format!("{make} {model}")),
+            (a, b) => a.or(b),
+        };
+        let focal = match (shot.focal, shot.focal_35mm) {
+            (Some(f), Some(eq)) => Some(tr!("{f} (éq. 24×36 : {eq})", "{f} (35 mm equiv.: {eq})")),
+            (a, b) => a.or(b),
+        };
+        let fields = [
+            (tr!("Prise de vue", "Taken"), shot.taken),
+            (tr!("Appareil", "Camera"), camera),
+            (tr!("Objectif", "Lens"), shot.lens),
+            (tr!("Exposition", "Exposure"), shot.exposure),
+            (tr!("Ouverture", "Aperture"), shot.aperture),
+            ("ISO".to_owned(), shot.iso),
+            (tr!("Focale", "Focal length"), focal),
+            ("Flash".to_owned(), shot.flash),
+            (tr!("Logiciel", "Software"), shot.software),
+            ("Altitude".to_owned(), shot.altitude),
+            (
+                tr!("Position GPS", "GPS location"),
+                shot.gps.map(|(lat, lon)| format!("{lat:.6}, {lon:.6}")),
+            ),
+        ];
+        for (label, value) in fields {
+            if let Some(v) = value {
+                push(label, v);
+            }
+        }
+
         if let Some(exif) = &exif {
-            let get = |tag: Tag| {
-                exif.get_field(tag, In::PRIMARY).map(|f| {
-                    f.display_value()
-                        .with_unit(exif)
-                        .to_string()
-                        .trim_matches('"')
-                        .to_owned()
-                })
-            };
-            let fields = [
-                (tr!("Prise de vue", "Taken"), get(Tag::DateTimeOriginal)),
-                (
-                    tr!("Appareil", "Camera"),
-                    match (get(Tag::Make), get(Tag::Model)) {
-                        (Some(make), Some(model)) if model.starts_with(&make) => Some(model),
-                        (Some(make), Some(model)) => Some(format!("{make} {model}")),
-                        (a, b) => a.or(b),
-                    },
-                ),
-                (tr!("Objectif", "Lens"), get(Tag::LensModel)),
-                (tr!("Exposition", "Exposure"), get(Tag::ExposureTime)),
-                (tr!("Ouverture", "Aperture"), get(Tag::FNumber)),
-                ("ISO".to_owned(), get(Tag::PhotographicSensitivity)),
-                (
-                    tr!("Focale", "Focal length"),
-                    match (get(Tag::FocalLength), get(Tag::FocalLengthIn35mmFilm)) {
-                        (Some(f), Some(eq)) => Some(tr!("{f} (éq. 24×36 : {eq})", "{f} (35 mm equiv.: {eq})")),
-                        (a, b) => a.or(b),
-                    },
-                ),
-                ("Flash".to_owned(), get(Tag::Flash)),
-                (tr!("Logiciel", "Software"), get(Tag::Software)),
-                ("Altitude".to_owned(), get(Tag::GPSAltitude)),
-            ];
-            for (label, value) in fields {
-                if let Some(v) = value {
-                    push(label, v);
-                }
-            }
-
-            gps = gps_coordinates(exif);
-            if let Some((lat, lon)) = gps {
-                push(tr!("Position GPS", "GPS location"), format!("{lat:.6}, {lon:.6}"));
-            }
-
             for f in exif.fields() {
                 if f.tag == Tag::MakerNote {
                     continue;
@@ -119,7 +115,137 @@ impl Properties {
             }
         }
 
-        Self { summary, gps, all_exif }
+        Self {
+            summary,
+            gps: shot.gps,
+            has_exif,
+            all_exif,
+        }
+    }
+}
+
+/// Principaux champs de la prise de vue, déjà mis en forme.
+#[derive(Default)]
+struct Shot {
+    taken: Option<String>,
+    make: Option<String>,
+    model: Option<String>,
+    lens: Option<String>,
+    exposure: Option<String>,
+    aperture: Option<String>,
+    iso: Option<String>,
+    focal: Option<String>,
+    focal_35mm: Option<String>,
+    flash: Option<String>,
+    software: Option<String>,
+    altitude: Option<String>,
+    gps: Option<(f64, f64)>,
+}
+
+impl Shot {
+    fn from_exif(exif: &exif::Exif) -> Self {
+        let get = |tag: Tag| {
+            let field = exif.get_field(tag, In::PRIMARY)?;
+            Some(match &field.value {
+                // Texte en plusieurs morceaux, parfois complétés de morceaux vides : les morceaux
+                // non vides, sans guillemets.
+                Value::Ascii(parts) if parts.len() > 1 => parts
+                    .iter()
+                    .map(|p| String::from_utf8_lossy(p).trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => field
+                    .display_value()
+                    .with_unit(exif)
+                    .to_string()
+                    .trim_matches('"')
+                    .to_owned(),
+            })
+            .filter(|v| !v.is_empty())
+        };
+        Self {
+            taken: get(Tag::DateTimeOriginal),
+            make: get(Tag::Make),
+            model: get(Tag::Model),
+            lens: get(Tag::LensModel),
+            exposure: get(Tag::ExposureTime),
+            aperture: get(Tag::FNumber),
+            iso: get(Tag::PhotographicSensitivity),
+            focal: get(Tag::FocalLength),
+            focal_35mm: get(Tag::FocalLengthIn35mmFilm),
+            flash: get(Tag::Flash),
+            software: get(Tag::Software),
+            altitude: get(Tag::GPSAltitude),
+            gps: gps_coordinates(exif),
+        }
+    }
+
+    /// Mêmes champs, présentés comme ci-dessus (`1/250 s`, `f/2.8`, `50 mm`…).
+    fn from_raw(path: &Path) -> Option<Self> {
+        let source = rawler::rawsource::RawSource::new(path).ok()?;
+        let decoder = rawler::get_decoder(&source).ok()?;
+        let metadata = decoder.raw_metadata(&source, &Default::default()).ok()?;
+        let exif = &metadata.exif;
+        let ratio = |n: u32, d: u32| (n > 0 && d > 0).then(|| n as f64 / d as f64);
+        let number = |v: f64| {
+            let text = format!("{v:.1}");
+            text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
+        };
+        let gps = exif.gps.as_ref().and_then(|gps| {
+            let coord = |value: &Option<[_; 3]>, reference: &Option<String>, negative: &str| {
+                let [d, m, s]: [(u32, u32); 3] = value.as_ref()?.map(|r: rawler::formats::tiff::Rational| (r.n, r.d));
+                let deg =
+                    ratio(d.0, d.1)? + ratio(m.0, m.1).unwrap_or(0.0) / 60.0 + ratio(s.0, s.1).unwrap_or(0.0) / 3600.0;
+                Some(if reference.as_deref() == Some(negative) {
+                    -deg
+                } else {
+                    deg
+                })
+            };
+            Some((
+                coord(&gps.gps_latitude, &gps.gps_latitude_ref, "S")?,
+                coord(&gps.gps_longitude, &gps.gps_longitude_ref, "W")?,
+            ))
+        });
+        Some(Self {
+            // « 2024:05:01 12:00:00 » : date à la manière de l'autre lecteur.
+            taken: exif.date_time_original.as_ref().map(|d| d.replacen(':', "-", 2)),
+            make: Some(metadata.make.clone()).filter(|m| !m.is_empty()),
+            model: Some(metadata.model.clone()).filter(|m| !m.is_empty()),
+            lens: exif
+                .lens_model
+                .clone()
+                .or_else(|| metadata.lens.as_ref().map(|l| l.lens_model.clone())),
+            exposure: exif.exposure_time.and_then(|r| {
+                let seconds = ratio(r.n, r.d)?;
+                Some(if seconds < 1.0 {
+                    format!("1/{} s", (1.0 / seconds).round())
+                } else {
+                    format!("{} s", number(seconds))
+                })
+            }),
+            aperture: exif
+                .fnumber
+                .and_then(|r| Some(format!("f/{}", number(ratio(r.n, r.d)?)))),
+            iso: exif
+                .iso_speed_ratings
+                .map(u32::from)
+                .or(exif.iso_speed)
+                .map(|iso| iso.to_string()),
+            focal: exif
+                .focal_length
+                .and_then(|r| Some(format!("{} mm", number(ratio(r.n, r.d)?)))),
+            focal_35mm: None,
+            flash: None,
+            software: None,
+            altitude: exif
+                .gps
+                .as_ref()
+                .and_then(|g| g.gps_altitude)
+                .and_then(|r| Some(format!("{} m", number(ratio(r.n, r.d)?)))),
+            gps,
+        })
     }
 }
 

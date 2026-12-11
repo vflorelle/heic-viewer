@@ -11,9 +11,9 @@ use eframe::egui::{
 };
 
 use crate::actions;
-use crate::config::{Config, Language};
+use crate::config::{Config, Language, RawMode};
 use crate::cursor::OsCursor;
-use crate::decode::{Cancel, DecodedImage, EXTENSIONS, decode_file};
+use crate::decode::{Cancel, DecodedImage, EXTENSIONS, decode_file, is_raw, raw_extensions};
 use crate::folder::{Folder, same_file};
 use crate::properties::Properties;
 use crate::sharp::{Prepared, SharpView, fit_scale, lanczos_size, prepare_fit};
@@ -80,6 +80,8 @@ enum Action {
     /// Mise à la Corbeille, après confirmation.
     #[cfg(windows)]
     Delete,
+    /// Rendu des photos RAW inversé, sans changer le réglage.
+    ToggleRaw,
     Options,
     About,
     /// Échap : ferme ce qui est ouvert (menu, propriétés, plein écran), sinon quitte.
@@ -99,8 +101,8 @@ enum Dialog {
     },
     #[cfg(windows)]
     Delete(PathBuf),
-    /// Options : langue choisie, appliquée à la validation.
-    Options(Language),
+    /// Options choisies, appliquées à la validation.
+    Options(crate::config::Display),
     About,
 }
 
@@ -165,6 +167,8 @@ pub struct ViewerApp {
     open_requested: bool,
     dialog: Option<Dialog>,
     config: Config,
+    /// Rendu des photos RAW : celui du réglage, ou inversé par la touche `A`.
+    raw_mode: RawMode,
     /// Suivi du dossier de l'image affichée (gardé s'il n'a plus d'image, pour qu'une image
     /// restaurée y réapparaisse).
     watcher: Option<DirWatcher>,
@@ -218,6 +222,7 @@ impl ViewerApp {
             cursor: OsCursor::new(cc),
             open_requested: false,
             dialog: None,
+            raw_mode: config.display.raw,
             config,
             watcher: None,
             #[cfg(windows)]
@@ -259,7 +264,10 @@ impl ViewerApp {
         let mut dialog = rfd::FileDialog::new()
             .set_parent(parent)
             .set_title(tr!("Ouvrir une image", "Open an image"))
-            .add_filter("Images (HEIC, JPEG, PNG…)", EXTENSIONS)
+            .add_filter(
+                "Images (HEIC, JPEG, PNG, RAW…)",
+                &[EXTENSIONS.iter().map(|e| e.to_string()).collect(), raw_extensions()].concat(),
+            )
             .add_filter(tr!("Tous les fichiers", "All files"), &["*"]);
         if let Some(dir) = self.current_dir() {
             dialog = dialog.set_directory(dir);
@@ -364,7 +372,12 @@ impl ViewerApp {
                     self.dialog = Some(Dialog::Delete(path));
                 }
             }
-            Action::Options => self.dialog = Some(Dialog::Options(self.config.display.language)),
+            Action::ToggleRaw => {
+                self.set_raw_mode(self.raw_mode.toggled());
+                let mode = raw_mode_label(self.raw_mode);
+                self.notify(ctx, Ok(tr!("Photos RAW : {mode}", "RAW photos: {mode}")));
+            }
+            Action::Options => self.dialog = Some(Dialog::Options(self.config.display.clone())),
             Action::About => self.dialog = Some(Dialog::About),
             Action::Escape => {
                 if self.menu.is_some() {
@@ -412,8 +425,9 @@ impl ViewerApp {
         // calculée tout de suite (si la vue change d'ici là, elle ne servira simplement pas).
         let view = self.view_rect.is_positive().then(|| self.view_rect.size());
         let pixels_per_point = ctx.pixels_per_point();
+        let raw_mode = self.raw_mode;
         std::thread::spawn(move || {
-            let result = decode_file(&path, max_side, &cancel);
+            let result = decode_file(&path, max_side, &cancel, raw_mode);
             let prepared = match (&result, view) {
                 (Ok(img), Some(view)) if !cancel.is_cancelled() => prepare_fit(img, view, pixels_per_point),
                 _ => None,
@@ -562,6 +576,23 @@ impl ViewerApp {
         ctx.request_repaint();
     }
 
+    /// Change le rendu des photos RAW : celles déjà décodées le sont de nouveau.
+    fn set_raw_mode(&mut self, mode: RawMode) {
+        if mode == self.raw_mode {
+            return;
+        }
+        self.raw_mode = mode;
+        let decoded = self
+            .cache
+            .keys()
+            .chain(self.pending.keys())
+            .chain(self.shown.as_ref().map(|s| &s.path));
+        let raw: Vec<PathBuf> = decoded.filter(|p| is_raw(p)).cloned().collect();
+        for path in raw {
+            self.forget(&path);
+        }
+    }
+
     /// Fichier modifié : son décodage n'est plus valable.
     fn forget(&mut self, path: &Path) {
         self.cache.remove(path);
@@ -572,6 +603,7 @@ impl ViewerApp {
         if let Some(shown) = self.shown.as_mut().filter(|s| s.path == path) {
             shown.outdated = true;
         }
+        self.sharp.forget(path);
     }
 
     /// Renomme l'image affichée ; l'erreur est montrée dans la fenêtre de renommage.
@@ -694,6 +726,7 @@ impl ViewerApp {
             on(!dragging && i.key_pressed(Key::Escape), Action::Escape);
             on(plain && i.key_pressed(Key::Q), Action::Quit);
             on(plain && i.key_pressed(Key::W), Action::RevealInFolder);
+            on(plain && i.key_pressed(Key::A), Action::ToggleRaw);
             on(plain && i.key_pressed(Key::F2), Action::Rename);
             #[cfg(windows)]
             on(plain && i.key_pressed(Key::Delete), Action::Delete);
@@ -942,7 +975,7 @@ impl ViewerApp {
             button(ui, true, tr!("⛶ Plein écran", "⛶ Full screen"), tr!("F11 ou clic molette (Échap pour sortir)", "F11 or middle click (Esc to exit)"), Action::ToggleFullscreen);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 button(ui, true, "ℹ".into(), tr!("À propos", "About"), Action::About);
-                button(ui, true, "⚙".into(), tr!("Options (langue)", "Preferences (language)"), Action::Options);
+                button(ui, true, "⚙".into(), tr!("Options (langue, photos RAW)", "Preferences (language, RAW photos)"), Action::Options);
             });
         });
         action
@@ -963,6 +996,12 @@ impl ViewerApp {
                 if let Some(pct) = self.zoom_percent(img) {
                     ui.separator();
                     ui.label(format!("{pct:.0} %"));
+                }
+                if let Some(mode) = img.raw {
+                    ui.separator();
+                    let mode = raw_mode_label(mode);
+                    ui.label(tr!("RAW : {mode}", "RAW: {mode}"))
+                        .on_hover_text(tr!("A : changer de rendu", "A: switch rendering"));
                 }
                 ui.separator();
                 let ms = img.elapsed.as_millis();
@@ -1227,6 +1266,14 @@ impl ViewerApp {
                         tr!("Plein écran", "Full screen")
                     };
                     item(ui, true, fs, "F11".into(), Action::ToggleFullscreen);
+                    let other = raw_mode_label(self.raw_mode.toggled());
+                    item(
+                        ui,
+                        self.current_path().is_some_and(|p| is_raw(&p)),
+                        tr!("Photos RAW : {other}", "RAW photos: {other}"),
+                        "A".into(),
+                        Action::ToggleRaw,
+                    );
                     ui.separator();
                     item(
                         ui,
@@ -1287,10 +1334,10 @@ impl ViewerApp {
                                     ui.end_row();
                                 }
                             });
-                        if props.all_exif.is_empty() {
+                        if !props.has_exif {
                             ui.add_space(6.0);
                             ui.weak(tr!("Aucune donnée EXIF.", "No EXIF data."));
-                        } else {
+                        } else if !props.all_exif.is_empty() {
                             ui.add_space(6.0);
                             let count = props.all_exif.len();
                             egui::CollapsingHeader::new(tr!(
@@ -1395,7 +1442,7 @@ impl ViewerApp {
             Rename(PathBuf, String),
             #[cfg(windows)]
             Delete(PathBuf),
-            Options(Language),
+            Options(crate::config::Display),
         }
         let Some(dialog) = &mut self.dialog else { return };
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -1454,20 +1501,35 @@ impl ViewerApp {
                         _ => {}
                     }
                 }
-                Dialog::Options(language) => {
+                Dialog::Options(display) => {
                     ui.heading(tr!("Options", "Preferences"));
-                    ui.horizontal(|ui| {
+                    egui::Grid::new("options").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
                         ui.label(tr!("Langue", "Language"));
                         egui::ComboBox::from_id_salt("language")
-                            .selected_text(language_label(*language))
+                            .selected_text(language_label(display.language))
                             .show_ui(ui, |ui| {
                                 for l in [Language::Auto, Language::English, Language::French] {
-                                    ui.selectable_value(language, l, language_label(l));
+                                    ui.selectable_value(&mut display.language, l, language_label(l));
                                 }
                             });
+                        ui.end_row();
+                        ui.label(tr!("Photos RAW", "RAW photos"));
+                        egui::ComboBox::from_id_salt("raw")
+                            .selected_text(raw_mode_label(display.raw))
+                            .show_ui(ui, |ui| {
+                                for m in [RawMode::Preview, RawMode::Develop] {
+                                    ui.selectable_value(&mut display.raw, m, raw_mode_label(m));
+                                }
+                            })
+                            .response
+                            .on_hover_text(tr!(
+                                "Aperçu intégré : l'image développée par l'appareil, rapide.\nDéveloppement : celui des données du capteur, plus lent.\nLa touche A passe de l'un à l'autre sans changer ce réglage.",
+                                "Embedded preview: the image developed by the camera, fast.\nDevelopment: from the sensor data, slower.\nThe A key switches between them without changing this setting."
+                            ));
+                        ui.end_row();
                     });
                     match buttons(ui, "OK".into()) {
-                        (true, _) => outcome = Outcome::Options(*language),
+                        (true, _) => outcome = Outcome::Options(display.clone()),
                         (_, true) => outcome = Outcome::Close,
                         _ => {}
                     }
@@ -1506,10 +1568,12 @@ impl ViewerApp {
                 self.dialog = None;
                 self.delete(ctx, &path);
             }
-            Outcome::Options(language) => {
+            Outcome::Options(display) => {
                 self.dialog = None;
-                self.config.display.language = language;
-                crate::i18n::set(language);
+                crate::i18n::set(display.language);
+                // Le réglage s'applique, y compris s'il avait été inversé par la touche A.
+                self.set_raw_mode(display.raw);
+                self.config.display = display;
                 if let Err(e) = self.config.save() {
                     self.notify(ctx, Err(e));
                 }
@@ -1720,6 +1784,13 @@ fn paint_arrow_cursor(painter: &egui::Painter, p: Pos2, right: bool) {
             painter.circle_filled(a, width / 2.0, color);
             painter.circle_filled(b, width / 2.0, color);
         }
+    }
+}
+
+fn raw_mode_label(mode: RawMode) -> String {
+    match mode {
+        RawMode::Preview => tr!("aperçu intégré", "embedded preview"),
+        RawMode::Develop => tr!("développement", "development"),
     }
 }
 

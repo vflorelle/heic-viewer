@@ -17,7 +17,7 @@ if command -v docker >/dev/null 2>&1; then
     run() {
         docker run --rm \
             -u "$(id -u):$(id -g)" \
-            -e CARGO_HOME=/cargo -e HEIC_SAMPLE \
+            -e CARGO_HOME=/cargo -e HEIC_SAMPLE -e RAW_SAMPLE \
             -v heic-viewer-cargo:/cargo \
             -v "$PWD":/src \
             "$IMAGE" "$@"
@@ -44,8 +44,10 @@ case "${1:-windows}" in
         echo "OK -> dist/heic-viewer"
         ;;
     test)
-        # Le test de décodage d'une vraie photo ne tourne que si HEIC_SAMPLE est défini.
-        run cargo test --release -- ${HEIC_SAMPLE:+--include-ignored}
+        # Les tests de décodage d'une vraie photo ne tournent que si HEIC_SAMPLE ou RAW_SAMPLE
+        # est défini.
+        samples="${HEIC_SAMPLE:-}${RAW_SAMPLE:-}"
+        run cargo test --release -- ${samples:+--include-ignored}
         ;;
     cargo)
         shift

@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
-/// Extensions reconnues (HEIF et AVIF via le crate `heic`, les autres via le crate `image`).
+use crate::config::RawMode;
+
+/// Extensions reconnues (HEIF et AVIF via le crate `heic`, les autres via le crate `image`), en
+/// plus de celles des photos RAW (voir `is_raw`).
 pub const EXTENSIONS: &[&str] = &[
     "heic", "heif", "hif", "avif", "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff",
 ];
@@ -19,6 +22,8 @@ pub struct DecodedImage {
     pub original_size: [u32; 2],
     /// Profil couleur d'origine (converti en sRGB pour l'affichage).
     pub color_profile: Option<String>,
+    /// Photo RAW : rendu obtenu (le développement remplace un aperçu intégré absent).
+    pub raw: Option<RawMode>,
     pub elapsed: Duration,
 }
 
@@ -55,9 +60,30 @@ pub fn lanczos_resize(img: &DecodedImage, width: u32, height: u32) -> Option<Vec
 }
 
 pub fn is_supported(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    is_raw(path)
+        || path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Photo RAW d'un appareil (CR2, CR3, NEF, ARW, RAF, DNG…), d'après son extension : ces formats
+/// n'ont pas de signature commune (beaucoup sont des TIFF, dont le crate `image` ne lirait que la
+/// vignette).
+pub fn is_raw(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        rawler::decoders::supported_extensions()
+            .iter()
+            .any(|raw| raw.eq_ignore_ascii_case(e))
+    })
+}
+
+/// Extensions RAW, pour le filtre du sélecteur de fichier.
+pub fn raw_extensions() -> Vec<String> {
+    rawler::decoders::supported_extensions()
+        .iter()
+        .map(|e| e.to_ascii_lowercase())
+        .collect()
 }
 
 /// Annulation d'un décodage devenu inutile (image passée avant d'être affichée).
@@ -92,18 +118,22 @@ impl heic::Stop for Cancel {
     }
 }
 
-/// Décode `path` en RGBA sRGB, réduit si un côté dépasse `max_side` (taille max d'une texture GPU).
-pub fn decode_file(path: &Path, max_side: u32, cancel: &Cancel) -> Result<DecodedImage, String> {
+/// Décode `path` en RGBA sRGB, réduit si un côté dépasse `max_side` (taille max d'une texture GPU) ;
+/// `raw` : rendu voulu d'une photo RAW.
+pub fn decode_file(path: &Path, max_side: u32, cancel: &Cancel, raw: RawMode) -> Result<DecodedImage, String> {
     let start = Instant::now();
     let data = std::fs::read(path).map_err(|e| tr!("Lecture impossible : {e}", "Cannot read the file: {e}"))?;
     cancel.bail_if_cancelled()?;
 
     // On se fie aux octets plutôt qu'à l'extension : certains .jpg exportés
     // depuis un iPhone sont en réalité des HEIC (et inversement).
-    let (width, height, mut rgba, profile) = if looks_like_heif(&data) {
-        decode_heif(&data, cancel)?
+    let ((width, height, mut rgba, profile), raw) = if looks_like_heif(&data) {
+        (decode_heif(&data, cancel)?, None)
+    } else if is_raw(path) {
+        let (decoded, rendered) = decode_raw(&data, raw, cancel)?;
+        (decoded, Some(rendered))
     } else {
-        decode_other(&data)?
+        (decode_other(&data)?, None)
     };
     cancel.bail_if_cancelled()?;
     let color_profile = profile.and_then(|p| to_srgb(&mut rgba, &p));
@@ -114,6 +144,7 @@ pub fn decode_file(path: &Path, max_side: u32, cancel: &Cancel) -> Result<Decode
         rgba,
         original_size: [width, height],
         color_profile,
+        raw,
         elapsed: Duration::ZERO,
     };
     img.fit_within(max_side);
@@ -240,6 +271,132 @@ fn decode_other(data: &[u8]) -> Result<Decoded, String> {
     Ok((rgba.width(), rgba.height(), rgba.into_raw(), profile))
 }
 
+/// Photo RAW, et le rendu obtenu. Aperçu intégré : l'image JPEG que l'appareil a développée
+/// lui-même (ses couleurs et réglages), quasi instantanée. Développement : celui des données du
+/// capteur par `rawler` (dématriçage, balance des blancs, couleurs sRGB), puis exposition et
+/// courbe de tons (`tone_map`) ; plus lent, mais toujours en pleine résolution, il sert aussi
+/// quand l'aperçu manque.
+fn decode_raw(data: &[u8], mode: RawMode, cancel: &Cancel) -> Result<(Decoded, RawMode), String> {
+    use rawler::decoders::RawDecodeParams;
+    use rawler::imgop::develop::{Intermediate, ProcessingStep, RawDevelop};
+
+    let raw_error = |e: &dyn std::fmt::Display| tr!("Photo RAW illisible : {e}", "Unreadable RAW photo: {e}");
+    let source = rawler::rawsource::RawSource::new_from_slice(data);
+    let decoder = rawler::get_decoder(&source).map_err(|e| raw_error(&e))?;
+    let params = RawDecodeParams::default();
+    // Aperçu en pleine taille de préférence, sinon l'aperçu réduit.
+    let preview = match mode {
+        RawMode::Preview => decoder
+            .full_image(&source, &params)
+            .ok()
+            .flatten()
+            .or_else(|| decoder.preview_image(&source, &params).ok().flatten()),
+        RawMode::Develop => None,
+    };
+    let (mut img, rendered) = match preview {
+        Some(img) => (img, RawMode::Preview),
+        None => {
+            cancel.bail_if_cancelled()?;
+            let raw = decoder.raw_image(&source, &params, false).map_err(|e| raw_error(&e))?;
+            // Toutes les étapes de `rawler` sauf la dernière (gamma sRGB) : `tone_map` part des
+            // valeurs linéaires.
+            let steps = [
+                ProcessingStep::Rescale,
+                ProcessingStep::Demosaic,
+                ProcessingStep::FujiRotate,
+                ProcessingStep::CropActiveArea,
+                ProcessingStep::WhiteBalance,
+                ProcessingStep::Calibrate,
+                ProcessingStep::CropDefault,
+            ];
+            let developed = RawDevelop::new_with(&steps)
+                .develop_intermediate(&raw)
+                .map_err(|e| raw_error(&e))?;
+            let (width, height, rgb) = match developed {
+                Intermediate::ThreeColor(p) => (p.width, p.height, p.data),
+                Intermediate::Monochrome(p) => (p.width, p.height, p.data.into_iter().map(|v| [v; 3]).collect()),
+                // Quatre canaux : ramenés à trois par la balance des blancs.
+                Intermediate::FourColor(_) => {
+                    return Err(tr!(
+                        "Photo RAW illisible : couleurs non prises en charge",
+                        "Unreadable RAW photo: unsupported colors"
+                    ));
+                }
+            };
+            let rgba = image::RgbaImage::from_raw(width as u32, height as u32, tone_map(&rgb))
+                .ok_or_else(|| raw_error(&tr!("dimensions incohérentes", "inconsistent dimensions")))?;
+            (DynamicImage::ImageRgba8(rgba), RawMode::Develop)
+        }
+    };
+    // L'aperçu comme les données du capteur sont stockés tels que pris : l'orientation est dans
+    // les métadonnées de la photo.
+    let orientation = decoder
+        .raw_metadata(&source, &params)
+        .ok()
+        .and_then(|m| m.exif.orientation)
+        .and_then(|o| u8::try_from(o).ok())
+        .and_then(image::metadata::Orientation::from_exif);
+    if let Some(orientation) = orientation {
+        img.apply_orientation(orientation);
+    }
+    let rgba = img.into_rgba8();
+    Ok(((rgba.width(), rgba.height(), rgba.into_raw(), None), rendered))
+}
+
+/// Part des pixels les plus clairs qui touchent le blanc après l'exposition automatique.
+const WHITE_PERCENTILE: f32 = 0.01;
+/// Exposition automatique bornée : de 0 à +3 IL (une scène sombre le reste).
+const MAX_GAIN: f32 = 8.0;
+/// Force de la courbe en S (contraste), entre 0 (aucune) et 1.
+const CONTRAST: f32 = 0.3;
+
+/// Valeurs linéaires (sRGB) → RGBA 8 bits, à la manière des développeurs RAW courants :
+/// exposition calée pour que les 1 % de pixels les plus clairs touchent le blanc (les données
+/// du capteur, sans la correction que l'appareil applique à son aperçu, sont nettement plus
+/// sombres), gamma sRGB, puis une courbe en S douce pour le contraste.
+fn tone_map(rgb: &[[f32; 3]]) -> Vec<u8> {
+    use rayon::prelude::*;
+
+    // Valeur au-dessus de laquelle se trouvent les 1 % de pixels les plus clairs (canal le plus
+    // haut), estimée sur un échantillon : un histogramme de 0 à 2 suffit (au-delà, déjà blanc).
+    const BINS: usize = 4096;
+    let mut histogram = [0u32; BINS];
+    let sample: Vec<f32> = rgb.iter().step_by(7).map(|p| p[0].max(p[1]).max(p[2])).collect();
+    for v in &sample {
+        histogram[((v / 2.0 * BINS as f32) as usize).min(BINS - 1)] += 1;
+    }
+    let mut above = 0;
+    let limit = (sample.len() as f32 * WHITE_PERCENTILE) as u32;
+    let white_bin = (0..BINS)
+        .rev()
+        .find(|&bin| {
+            above += histogram[bin];
+            above > limit
+        })
+        .unwrap_or(BINS - 1);
+    let white = (white_bin + 1) as f32 / BINS as f32 * 2.0;
+    let gain = (1.0 / white).clamp(1.0, MAX_GAIN);
+
+    let curve = |linear: f32| {
+        let v = srgb_gamma((linear * gain).clamp(0.0, 1.0));
+        let s = v * v * (3.0 - 2.0 * v);
+        let out = v + CONTRAST * (s - v);
+        (out * 255.0).round() as u8
+    };
+    rgb.par_iter()
+        .flat_map_iter(|[r, g, b]| [curve(*r), curve(*g), curve(*b), 255])
+        .collect()
+}
+
+/// Courbe de transfert sRGB (valeur linéaire de 0 à 1 → valeur affichée).
+fn srgb_gamma(v: f32) -> f32 {
+    if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    }
+}
+
 fn unknown_format(e: &impl std::fmt::Display) -> String {
     tr!("Format non reconnu : {e}", "Unknown format: {e}")
 }
@@ -287,6 +444,7 @@ mod tests {
             rgba: [10, 120, 230, 255].repeat(400 * 300),
             original_size: [400, 300],
             color_profile: None,
+            raw: None,
             elapsed: Duration::ZERO,
         };
         let out = lanczos_resize(&img, 123, 77).unwrap();
@@ -308,8 +466,9 @@ mod tests {
     #[test]
     #[ignore]
     fn decodes_sample_file() {
-        let path = std::env::var("HEIC_SAMPLE").expect("HEIC_SAMPLE non défini");
-        let img = decode_file(Path::new(&path), u32::MAX, &Cancel::default()).unwrap();
+        // Sans photo HEIC (test d'une photo RAW seule, voir ci-dessous) : rien à vérifier.
+        let Ok(path) = std::env::var("HEIC_SAMPLE") else { return };
+        let img = decode_file(Path::new(&path), u32::MAX, &Cancel::default(), RawMode::Preview).unwrap();
         assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize);
         // Un décodage annulé s'arrête au lieu d'aller au bout.
         let cancel = Cancel::default();
@@ -321,5 +480,29 @@ mod tests {
             "{}x{} en {:?}, profil : {:?}",
             img.width, img.height, img.elapsed, img.color_profile
         );
+    }
+
+    /// `RAW_SAMPLE=/chemin/photo.cr3 cargo test -- --ignored` : les deux rendus.
+    #[test]
+    #[ignore]
+    fn decodes_raw_sample_file() {
+        let Ok(path) = std::env::var("RAW_SAMPLE") else { return };
+        let path = Path::new(&path);
+        assert!(is_raw(path), "extension RAW attendue : {}", path.display());
+        let decode = |mode| decode_file(path, u32::MAX, &Cancel::default(), mode).unwrap();
+        let (preview, developed) = (decode(RawMode::Preview), decode(RawMode::Develop));
+        for img in [&preview, &developed] {
+            assert_eq!(img.rgba.len(), (img.width * img.height * 4) as usize);
+        }
+        // Le développement donne toujours les données du capteur, au moins aussi grandes que
+        // l'aperçu ; l'aperçu peut lui-même venir d'un développement s'il manque.
+        assert_eq!(developed.raw, Some(RawMode::Develop));
+        assert!(developed.width >= preview.width && developed.height >= preview.height);
+        for (name, img) in [("aperçu", &preview), ("développement", &developed)] {
+            println!(
+                "{name} ({:?}) : {}x{} en {:?}",
+                img.raw, img.width, img.height, img.elapsed
+            );
+        }
     }
 }

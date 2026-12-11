@@ -1,4 +1,4 @@
-//! Options (langue de l'interface), enregistrées en TOML.
+//! Options (langue de l'interface, rendu des photos RAW), enregistrées en TOML.
 //!
 //! Emplacement : `heic-viewer.toml` à côté de l'exécutable s'il existe (mode portable),
 //! sinon `%APPDATA%\heic-viewer\config.toml` (Windows) ou `~/.config/heic-viewer/config.toml`.
@@ -17,6 +17,7 @@ pub struct Config {
 #[serde(default)]
 pub struct Display {
     pub language: Language,
+    pub raw: RawMode,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
@@ -28,6 +29,27 @@ pub enum Language {
     English,
     #[serde(rename = "fr-FR")]
     French,
+}
+
+/// Rendu des photos RAW (inversé à la volée par la touche `A`, sans changer ce réglage).
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+pub enum RawMode {
+    /// Aperçu JPEG intégré par l'appareil : rapide, ses couleurs.
+    #[default]
+    #[serde(rename = "preview")]
+    Preview,
+    /// Développement des données du capteur : plus lent.
+    #[serde(rename = "develop")]
+    Develop,
+}
+
+impl RawMode {
+    pub fn toggled(self) -> Self {
+        match self {
+            RawMode::Preview => RawMode::Develop,
+            RawMode::Develop => RawMode::Preview,
+        }
+    }
 }
 
 impl Config {
@@ -94,12 +116,16 @@ mod tests {
     fn roundtrip() {
         let mut config = Config::default();
         config.display.language = Language::English;
+        config.display.raw = RawMode::Develop;
         let text = toml::to_string_pretty(&config).unwrap();
         assert!(text.contains("language = \"en-US\""));
+        assert!(text.contains("raw = \"develop\""));
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(back.display.language, Language::English);
+        assert_eq!(back.display.raw, RawMode::Develop);
         // Les champs absents prennent leur valeur par défaut, les inconnus sont ignorés.
         let partial: Config = toml::from_str("ancien = 1\n[display]\n").unwrap();
         assert_eq!(partial.display.language, Language::Auto);
+        assert_eq!(partial.display.raw, RawMode::Preview);
     }
 }

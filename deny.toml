@@ -26,6 +26,16 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+# Décodeur RAW : seule dépendance sous LGPL, compatible avec l'AGPL (la LGPL 2.1 permet de passer
+# à la GPL 3).
+exceptions = [{ crate = "rawler", allow = ["LGPL-2.1-only"] }]
+
+# rawler déclare « LGPL-2.1 », identifiant obsolète : sans mention « ou ultérieure » dans le
+# texte de la licence ni dans les sources, c'est la 2.1 seule.
+[[licenses.clarify]]
+crate = "rawler"
+expression = "LGPL-2.1-only"
+license-files = []
 
 [advisories]
 # Failles connues (base RustSec, téléchargée à chaque vérification).
