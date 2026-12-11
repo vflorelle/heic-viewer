@@ -157,6 +157,8 @@ enum SourceProfile {
     Icc(Vec<u8>),
     /// HEIF sans ICC mais avec des primaires CICP Display P3 (code 12).
     DisplayP3,
+    /// Pixels déjà convertis en sRGB par le décodeur (photo HDR) : nom affiché.
+    Converted(String),
 }
 
 /// Convertit les pixels en sRGB (ce qu'attend l'affichage) depuis le profil du fichier :
@@ -166,13 +168,14 @@ fn to_srgb(rgba: &mut Vec<u8>, source: &SourceProfile) -> Option<String> {
     use moxcms::{ColorProfile, Layout, TransformOptions};
     use rayon::prelude::*;
 
-    let profile = match source {
-        SourceProfile::Icc(icc) => ColorProfile::new_from_slice(icc).ok()?,
-        SourceProfile::DisplayP3 => ColorProfile::new_display_p3(),
-    };
-    let name = match source {
-        SourceProfile::DisplayP3 => "Display P3".to_owned(),
-        SourceProfile::Icc(_) => profile_name(&profile).unwrap_or_else(|| tr!("ICC intégré", "embedded ICC")),
+    let (profile, name) = match source {
+        SourceProfile::Icc(icc) => {
+            let profile = ColorProfile::new_from_slice(icc).ok()?;
+            let name = profile_name(&profile).unwrap_or_else(|| tr!("ICC intégré", "embedded ICC"));
+            (profile, name)
+        }
+        SourceProfile::DisplayP3 => (ColorProfile::new_display_p3(), "Display P3".to_owned()),
+        SourceProfile::Converted(name) => return Some(name.clone()),
     };
     // Déjà en sRGB : rien à faire.
     if name.to_ascii_lowercase().contains("srgb") {
@@ -238,6 +241,13 @@ fn looks_like_heif(data: &[u8]) -> bool {
 type Decoded = (u32, u32, Vec<u8>, Option<SourceProfile>);
 
 fn decode_heif(data: &[u8], cancel: &Cancel) -> Result<Decoded, String> {
+    let info = heic::ImageInfo::from_bytes(data).ok();
+    // Codes CICP de la fonction de transfert : 16 = PQ (SMPTE ST 2084), 18 = HLG.
+    match info.as_ref().map(|i| i.transfer_characteristics) {
+        Some(16) => return decode_hdr(data, cancel, "PQ"),
+        Some(18) => return decode_hdr(data, cancel, "HLG"),
+        _ => {}
+    }
     let decoder = heic::DecoderConfig::new();
     let out = decoder
         .decode_request(data)
@@ -247,12 +257,44 @@ fn decode_heif(data: &[u8], cancel: &Cancel) -> Result<Decoded, String> {
         .map_err(|e| tr!("Décodage HEIF impossible : {e}", "Cannot decode the HEIF image: {e}"))?;
     let profile = match decoder.extract_icc(data) {
         Ok(Some(icc)) => Some(SourceProfile::Icc(icc)),
-        _ => heic::ImageInfo::from_bytes(data)
-            .ok()
+        _ => info
             .filter(|info| info.color_primaries == 12)
             .map(|_| SourceProfile::DisplayP3),
     };
     Ok((out.width, out.height, out.data, profile))
+}
+
+/// Photo HDR (fonction de transfert PQ ou HLG, couleurs souvent BT.2020) : décodée en 16 bits
+/// avec ses informations de couleur, puis ramenée à une image SDR (sRGB) par la conversion
+/// normalisée de `zenpixels-convert` : blanc de référence à 203 cd/m² (BT.2408), hautes lumières
+/// compressées (tone mapping BT.2446 méthode A), couleurs ramenées dans la gamme sRGB : l'affichage
+/// reste SDR. L'annulation n'est vérifiée qu'avant et après le décodage (fichiers rares).
+fn decode_hdr(data: &[u8], cancel: &Cancel, transfer: &str) -> Result<Decoded, String> {
+    use std::borrow::Cow;
+    use zencodec::decode::{Decode, DecodeJob, DecoderConfig};
+    use zenpixels_convert::{ConvertExt, ConvertPolicy, PixelFormat};
+
+    let error = |e: &dyn std::fmt::Display| tr!("Décodage HDR impossible : {e}", "Cannot decode the HDR image: {e}");
+    cancel.bail_if_cancelled()?;
+    let output = heic::HeicDecoderConfig::new()
+        .with_orientation(zencodec::OrientationHint::Correct)
+        .job()
+        // 16 bits par composante ; le décodeur remplace l'étiquette sRGB de ce format par les
+        // couleurs réelles du fichier (BT.2020, PQ…).
+        .decoder(Cow::Borrowed(data), &[PixelFormat::RGBA16_SRGB])
+        .and_then(|decoder| decoder.decode())
+        .map_err(|e| error(&e))?;
+    cancel.bail_if_cancelled()?;
+    let sdr = output
+        .pixels()
+        .convert_to(&PixelFormat::RGBA8_SRGB, &ConvertPolicy::display_sdr_bt2408())
+        .map_err(|e| error(&e))?;
+    let (width, height) = (sdr.width(), sdr.height());
+    let rgba = (0..height)
+        .flat_map(|y| sdr.row(y)[..width as usize * 4].iter().copied())
+        .collect();
+    let name = tr!("HDR {transfer} (converti en SDR)", "HDR {transfer} (converted to SDR)");
+    Ok((width, height, rgba, Some(SourceProfile::Converted(name))))
 }
 
 fn decode_other(data: &[u8]) -> Result<Decoded, String> {
@@ -475,7 +517,8 @@ mod tests {
         cancel.cancel();
         let data = std::fs::read(&path).unwrap();
         let err = decode_heif(&data, &cancel).err().expect("décodage annulé attendu");
-        assert!(err.contains("cancelled"), "{err}");
+        // Arrêt par le décodeur, ou par la visionneuse avant le décodage (photo HDR).
+        assert!(err.contains("cancelled") || err.contains("annulé"), "{err}");
         println!(
             "{}x{} en {:?}, profil : {:?}",
             img.width, img.height, img.elapsed, img.color_profile

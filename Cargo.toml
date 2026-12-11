@@ -8,7 +8,11 @@ license = "AGPL-3.0-only" # imposé par le crate `heic`
 [dependencies]
 # Décodeur HEIC/HEIF (HEVC) et AVIF (AV1) 100 % Rust (pas de libheif / libde265 / dav1d à
 # embarquer)
-heic = { version = "0.1.6", features = ["av1", "parallel"] }
+heic = { version = "0.2.1", features = ["backend-rust", "av1", "parallel", "zencodec"] }
+# Photos HDR (PQ, HLG) : image 16 bits avec ses couleurs (interface `zencodec` de `heic`), puis
+# conversion normalisée en image SDR (tone mapping, gamme de couleurs)
+zencodec = "0.2"
+zenpixels-convert = { version = "0.6.1", features = ["bt2446a"] }
 # Autres formats courants pour pouvoir parcourir un dossier mixte (JPEG, PNG...)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp", "tiff", "rayon"] }
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }

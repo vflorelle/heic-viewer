@@ -155,11 +155,18 @@ Les chiffres fonctionnent sans `Maj` sur un clavier AZERTY (touche physique).
   Ces fenêtres se valident avec `Entrée` et se ferment avec `Échap`.
 
 Les couleurs sont gérées : le profil ICC intégré (Display P3 des iPhone, Adobe RGB…) est
-converti en sRGB ; sans ça les photos paraissent ternes. Au-delà de 100 %, les pixels sont
-affichés nets, sans lissage. En dessous, dès que le zoom ne bouge plus (≈ 0,15 s), l'image est
-recalculée en Lanczos3 aux dimensions exactes de l'écran, plus nette que la réduction de la
-carte graphique utilisée pendant qu'on zoome. En passant d'une image à l'autre, ce calcul est
-fait dès le décodage : l'image s'affiche nette d'emblée.
+converti en sRGB ; sans ça les photos paraissent ternes. Les photos HDR en PQ ou HLG (HEIF ou
+AVIF, de certains smartphones et appareils photo) sont décodées en 16 bits puis ramenées à une
+image normale par la conversion normalisée du crate `zenpixels-convert` (blanc de référence à
+203 cd/m², hautes lumières compressées selon BT.2446 méthode A, couleurs BT.2020 ramenées dans
+la gamme sRGB) ; sans ça elles paraissent délavées. Les photos « HDR » des iPhone sont des
+images normales accompagnées d'une carte de gain : la visionneuse en affiche l'image normale,
+le bon rendu sur un écran classique (l'affichage de la visionneuse n'est pas HDR).
+
+Au-delà de 100 %, les pixels sont affichés nets, sans lissage. En dessous, dès que le zoom ne
+bouge plus (≈ 0,15 s), l'image est recalculée en Lanczos3 aux dimensions exactes de l'écran,
+plus nette que la réduction de la carte graphique utilisée pendant qu'on zoome. En passant
+d'une image à l'autre, ce calcul est fait dès le décodage : l'image s'affiche nette d'emblée.
 
 L'orientation EXIF/HEIF des photos est appliquée automatiquement ; les images voisines
 sont décodées en arrière-plan pour une navigation fluide. Aucune image n'est jamais sautée :
