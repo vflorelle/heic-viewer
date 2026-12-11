@@ -15,8 +15,11 @@ zencodec = "0.2"
 zenpixels-convert = { version = "0.6.1", features = ["bt2446a"] }
 # Autres formats courants pour pouvoir parcourir un dossier mixte (JPEG, PNG...)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp", "webp", "tiff", "rayon"] }
-eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
-rfd = "0.17"
+# Interface (`clipboard` : Ctrl+C du texte sélectionné dans les propriétés)
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
+# Polices de symboles d'egui (flèches ◀ ▶…), plus intégrées par défaut : sans elles, des carrés
+egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
+rfd = "0.18"
 # Copie de l'image dans le presse-papiers
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 # Photos RAW des appareils (aperçu JPEG intégré, ou développement des données du capteur), pur
@@ -25,7 +28,7 @@ rawler = "0.8"
 # Lecture des métadonnées EXIF (JPEG, HEIF, PNG, WebP, TIFF)
 kamadak-exif = "0.6"
 # Dates dans le fuseau horaire local
-jiff = "0.2"
+jiff = "1"
 # Gestion des couleurs (profils ICC, ex. Display P3 des iPhone) — pur Rust
 moxcms = "0.9"
 # Conversion des couleurs en parallèle
@@ -33,7 +36,7 @@ rayon = "1"
 # Réduction Lanczos (nette) de l'image affichée sous 100 % — pur Rust, SIMD
 fast_image_resize = { version = "6", features = ["rayon"] }
 # Suivi du dossier affiché (suppression, ajout, renommage, modification d'images)
-notify = "8.2"
+notify = "9"
 # Options (langue) lisibles et modifiables à la main
 serde = { version = "1", features = ["derive"] }
 toml = "1"
@@ -45,7 +48,7 @@ sys-locale = "0.3"
 raw-window-handle = "0.6"
 # Explorateur (onglet du dossier, propriétés du fichier, Corbeille), barre des tâches, souris
 # (position, boutons), ouverture d'URL
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_EnhancedStorage",

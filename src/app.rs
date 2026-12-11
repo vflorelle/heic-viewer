@@ -1051,7 +1051,7 @@ impl ViewerApp {
         {
             text.push_str(&format!("  ·  {pct:.0} %"));
         }
-        egui::Area::new(egui::Id::new("fullscreen_indicator"))
+        egui::Area::new(egui::Id::unique("fullscreen_indicator"))
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 16.0))
             .interactable(false)
@@ -1122,7 +1122,7 @@ impl ViewerApp {
         };
         let (path, decoded) = (shown.path.clone(), shown.result.clone());
 
-        let tex_size = texture.size_vec2();
+        let tex_size = texture.resolution_vec2();
         let rotated = if self.quarter_turns % 2 == 1 {
             vec2(tex_size.y, tex_size.x)
         } else {
@@ -1184,7 +1184,7 @@ impl ViewerApp {
         {
             // Curseur flèche indiquant l'image (précédente / suivante) qu'ouvrira un clic.
             ctx.set_cursor_icon(egui::CursorIcon::None);
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, "nav_cursor".into()));
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("nav_cursor")));
             paint_arrow_cursor(&painter, p, p.x >= rect.center().x);
         } else if self.overflows {
             response.on_hover_cursor(egui::CursorIcon::Grab);
@@ -1198,7 +1198,7 @@ impl ViewerApp {
         let has_path = self.folder.is_some();
         let mut action = None;
 
-        let area = egui::Area::new(egui::Id::new("context_menu"))
+        let area = egui::Area::new(egui::Id::unique("context_menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .constrain(true)
@@ -1314,7 +1314,7 @@ impl ViewerApp {
         let mut open = true;
         let mut action = None;
         egui::Window::new(tr!("Propriétés de l'image", "Image properties"))
-            .id(egui::Id::new("properties"))
+            .id(egui::Id::unique("properties"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -1398,7 +1398,7 @@ impl ViewerApp {
             return;
         }
         let screen = ctx.content_rect();
-        egui::Area::new(egui::Id::new("toast"))
+        egui::Area::new(egui::Id::unique("toast"))
             .order(egui::Order::Tooltip)
             .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -40.0))
             .interactable(false)
@@ -1447,7 +1447,7 @@ impl ViewerApp {
         let Some(dialog) = &mut self.dialog else { return };
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let mut outcome = Outcome::Keep;
-        let id = egui::Id::new(("dialog", std::mem::discriminant(dialog)));
+        let id = egui::Id::unique(("dialog", std::mem::discriminant(dialog)));
         let modal = egui::Modal::new(id).show(ctx, |ui| {
             ui.set_max_width(440.0);
             let buttons = |ui: &mut egui::Ui, ok: String| {
@@ -1691,7 +1691,7 @@ impl eframe::App for ViewerApp {
                 _ => tr!("Déposez l'image pour l'ouvrir", "Drop the image to open it"),
             };
             let screen = ctx.content_rect();
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, "drop".into()));
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
             painter.rect_filled(screen, 0.0, Color32::from_black_alpha(180));
             painter.text(
                 screen.center(),
@@ -1878,9 +1878,11 @@ mod tests {
             ..Default::default()
         };
         let mut label_rect = Rect::NOTHING;
-        let _ = ctx.run_ui(input, |ui| {
+        ctx.run_ui(input, |ui| {
             label_rect = ui.add(egui::Label::new("Apple iPhone 15 Pro").selectable(true)).rect;
-        });
+        })
+        .textures_delta
+        .clear();
         label_rect
     }
 
@@ -1936,5 +1938,18 @@ mod tests {
         frame(&ctx, click(pos2(700.0, 500.0)));
         frame(&ctx, vec![egui::Event::Copy]);
         assert!(!text_is_selected(&ctx));
+    }
+
+    /// Les symboles de la barre d'outils sont dans les polices intégrées : sinon un carré, ou
+    /// l'emoji en couleur d'une police du système.
+    #[test]
+    fn toolbar_symbols_are_in_the_bundled_fonts() {
+        let ctx = egui::Context::default();
+        frame(&ctx, vec![]);
+        let font = egui::FontId::proportional(14.0);
+        for symbol in ['📂', '◀', '▶', '⟲', '⟳', '⛶', 'ℹ', '⚙'] {
+            let found = ctx.fonts_mut(|f| f.has_glyph(&font, symbol));
+            assert!(found, "{symbol} absent des polices");
+        }
     }
 }

@@ -300,8 +300,9 @@ fn format_time(time: std::time::SystemTime) -> String {
     } else {
         "%m/%d/%Y %-I:%M:%S %p"
     };
-    jiff::Timestamp::try_from(time)
-        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime(format).to_string())
+    // Heure dans le fuseau horaire du système.
+    jiff::ZonedDateTime::try_from(time)
+        .map(|t| t.strftime(format).to_string())
         .unwrap_or_default()
 }
 
